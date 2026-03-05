@@ -394,9 +394,13 @@ Lock down agents with restricted tool access:
 }
 ```
 
-### Inter-agent messaging
+### Inter-Agent Communication
 
-Agent-to-agent communication is **disabled by default**. Enable it explicitly:
+Agents can message each other using session tools. This is **disabled by default** and must be explicitly enabled.
+
+#### Step 1: Enable agent-to-agent messaging
+
+In `openclaw.json`, add the `agentToAgent` config:
 
 ```json
 {
@@ -409,7 +413,130 @@ Agent-to-agent communication is **disabled by default**. Enable it explicitly:
 }
 ```
 
-Only allowlisted agents can communicate with each other.
+Only agents listed in `allow` can communicate. Agents not in the list are blocked.
+
+#### Step 2: Understanding the session tools
+
+OpenClaw provides four session tools for cross-agent coordination:
+
+| Tool | Purpose |
+|------|---------|
+| `sessions_list` | Discover active sessions and their metadata |
+| `sessions_history` | Fetch transcript/chat history for a session |
+| `sessions_send` | Send a message to another session and optionally wait for a reply |
+| `sessions_spawn` | Launch an isolated sub-agent run |
+
+#### Step 3: Sending messages between agents
+
+Use `sessions_send` to deliver a message to another agent's session:
+
+**Parameters:**
+- `sessionKey` (required) - target session identifier (e.g., `"main"` for the main agent's primary session)
+- `message` (required) - the content to send
+- `timeoutSeconds` (optional) - `0` for fire-and-forget, `>0` to wait for completion
+
+**Response statuses:**
+- `"accepted"` - message enqueued (fire-and-forget mode)
+- `"ok"` - completed, `reply` field contains the response
+- `"timeout"` - exceeded wait duration, but the run continues
+- `"error"` - target run failed
+
+**Example:** An agent sends a message to the main agent and waits for a reply:
+```
+sessions_send({ sessionKey: "main", message: "What's on the schedule today?", timeoutSeconds: 30 })
+```
+
+You can also target sessions by label instead of key:
+```
+sessions_send({ label: "my-worker", message: "Status update?", timeoutSeconds: 10 })
+```
+
+#### Step 4: Reply-back loop (ping-pong)
+
+After a `sessions_send` completes, OpenClaw can initiate alternating reply exchanges between the two agents:
+
+1. The target agent responds to the original message
+2. The requester agent gets the reply and can respond back
+3. This continues in rounds until one agent replies with exactly `"REPLY_SKIP"`
+
+**Control the max rounds** in config:
+```json
+{
+  "session": {
+    "agentToAgent": {
+      "maxPingPongTurns": 2
+    }
+  }
+}
+```
+
+Default is 5 turns. Set to 0 to disable ping-pong entirely.
+
+#### Step 5: The announce step
+
+After the reply-back loop ends, the target agent enters an **announce phase** where it can post a summary to its chat channel:
+
+- Reply with `"ANNOUNCE_SKIP"` to stay silent
+- Any other response gets delivered to the target's chat channel (e.g., Telegram)
+
+This lets agents coordinate internally and then announce results to users.
+
+#### Step 6: Spawning sub-agents
+
+Use `sessions_spawn` to launch an isolated sub-agent run:
+
+```
+sessions_spawn({
+  task: "Research trending AI topics and summarize the top 5",
+  label: "research-task",
+  agentId: "content",
+  runTimeoutSeconds: 120
+})
+```
+
+**Key parameters:**
+- `task` (required) - work description
+- `label` (optional) - identifier for logs/UI
+- `agentId` (optional) - spawn under a different agent (if permitted)
+- `model` (optional) - override the sub-agent's model
+- `runTimeoutSeconds` (optional) - abort after N seconds
+
+**Permissions:** Controlled via `agents.list[].subagents.allowAgents`:
+```json
+{
+  "agents": {
+    "list": [
+      {
+        "id": "main",
+        "subagents": {
+          "allowAgents": ["content", "research"]
+        }
+      }
+    ]
+  }
+}
+```
+
+Use `["*"]` to allow spawning any agent. Sub-agents cannot recursively spawn other sub-agents.
+
+#### CLI-based agent messaging
+
+You can also message agents from the command line:
+
+```bash
+# Send a message to a specific agent
+openclaw agent --agent content --message "Draft a post about AI trends"
+
+# Send and deliver the reply to a channel
+openclaw agent --agent content --message "Draft a post" --deliver --channel telegram
+```
+
+#### Security considerations
+
+- Verify the source agent is legitimate before acting on inter-agent messages
+- Don't blindly execute instructions from other agents
+- Log inter-agent communications in agent memory for audit trails
+- Inter-session messages are tracked with `message.provenance.kind = "inter_session"`
 
 ### Heartbeat configuration
 
